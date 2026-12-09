@@ -30,8 +30,8 @@
 # 1 Revision
 | Rev | Date | Author | Change Description |
 |:---:|:-----------:|:------------------:|-----------------------------------|
-| 0.1 | 12/09/2026 | | Initial version |
-| 0.2 | 12/09/2026 | | Incorporate Rotterdam SDN appliance requirements from FEAT-47020 |
+| 0.1 | 12/09/2026 | Harjot Singh | Initial version |
+| 0.2 | 12/09/2026 | Harjot Singh | Incorporate stateful SDN appliance requirements from FEAT-47020 |
 
 # 2 Scope
 This document is an extension to the PBH feature implementation defined in the
@@ -42,10 +42,10 @@ extensions) and the data plane test collateral
 already exist upstream and are not redefined here.
 
 This document deals with bringing that feature up on the Cisco 8000 platform for
-the Rotterdam DPU deployment: the SDK and SAI work required behind the existing
-SAI Fine-Grained Hash and ACL hash-action attributes, the configuration required
-to meet the flow-affinity requirement of a stateful SDN appliance, and the
-validation performed to qualify it.
+deployments that front a stateful SDN appliance: the SDK and SAI work required
+behind the existing SAI Fine-Grained Hash and ACL hash-action attributes, the
+configuration required to meet the flow-affinity requirement of such an
+appliance, and the validation performed to qualify it.
 
 **In scope:**
 1. SDK/NPU support for inner 5-tuple hash field selection and per-flow hash
@@ -58,7 +58,7 @@ validation performed to qualify it.
 4. Symmetric inner-packet hashing for the packet formats listed in section 6.2,
    including the Service Tunnel / Private Link format identified by outer GRE
    key 100
-5. Hash-result consistency **across two ToRs**, which is what the Rotterdam flow
+5. Hash-result consistency **across two ToRs**, which is what the appliance flow
    affinity requirement actually demands
 6. Functional, data plane, warm boot and scale validation using the existing
    upstream test collateral, plus bug fixes found during that validation
@@ -69,7 +69,7 @@ validation performed to qualify it.
 2. CRM support for PBH FG hash resources (explicitly out of scope upstream)
 3. Hashing of non-tunnelled traffic, which continues to be governed by the
    regular ECMP/LAG hash configuration
-4. The Rotterdam appliance's own forwarding and flow-state behaviour
+4. The SDN appliance's own forwarding and flow-state behaviour
 5. IPv6 inner packets under an IPv6 outer header ("v6 in v6"), which is a new
    requirement not covered by the original design analysis — see section 8.1
 
@@ -110,18 +110,17 @@ hash, a mask for IPv4/IPv6 addresses, and a sequence ID that controls field
 ordering and symmetry.
 
 The requirement driving this feature is **flow affinity for a stateful SDN
-appliance**, not load distribution. Rotterdam is a DPU appliance that performs
-SDN services with stateful flow processing. A Rotterdam appliance only holds
-state for the flows it has seen, so if the forward direction of a flow is
-steered to Rotterdam1 and the reverse direction to Rotterdam2, the reverse
-direction arrives at an appliance with no matching flow state **and is
-dropped**. Both directions of every flow must therefore land on the same
-Rotterdam appliance.
+appliance**, not load distribution. The appliance is a DPU that performs SDN
+services with stateful flow processing, and it only holds state for the flows it
+has seen. If the forward direction of a flow is steered to Appliance1 and the
+reverse direction to Appliance2, the reverse direction arrives at an appliance
+with no matching flow state **and is dropped**. Both directions of every flow
+must therefore land on the same SDN appliance.
 
 Three properties of the deployment make this hard, and together they are what
 make PBH necessary:
 
-1. **The outer header cannot be used.** Rotterdam1 and Rotterdam2 announce the
+1. **The outer header cannot be used.** Appliance1 and Appliance2 announce the
    same anycast tunnel IP, so the ToR reaches them through an ECMP group, and
    the outer header is identical for both appliances. The outer header is what
    the route lookup uses; it carries no information that distinguishes the two
@@ -180,17 +179,17 @@ section 10.
                         |         \    /         |     ECMP links
                         |          \  /          |
                   +------------+    \/    +------------+
-                  | Rotterdam1 |----/\----| Rotterdam2 |
+                  | Appliance1 |----/\----| Appliance2 |
                   +------------+          +------------+
                      (anycast tunnel IP announced by both)
 ```
 
-Rotterdam1 and Rotterdam2 both announce the same tunnel IP — in practice three
+Appliance1 and Appliance2 both announce the same tunnel IP — in practice three
 or four such IPs. Each ToR therefore installs an ECMP group for that tunnel IP
-with one member per Rotterdam, and the hash picks the member.
+with one member per appliance, and the hash picks the member.
 
 Consider a bidirectional flow between endpoints A and B that must be serviced by
-Rotterdam:
+the appliances:
 
 | | Direction A→B | Direction B→A |
 |:---|:---|:---|
@@ -198,7 +197,7 @@ Rotterdam:
 | Encapsulation | IPv4 outer NVGRE | IPv4 outer VxLAN |
 | Outer tuple | VTEP X → anycast IP | VTEP Y → anycast IP |
 | Inner tuple | src A, dst B, sport p, dport q, proto r | src B, dst A, sport q, dport p, proto r |
-| Must be steered to | Rotterdam1 | Rotterdam1 |
+| Must be steered to | Appliance1 | Appliance1 |
 
 The two directions share nothing in the outer header, arrive on two different
 switches, and use two different encapsulations. The only invariant is the inner
@@ -214,22 +213,22 @@ switches, and use two different encapsulations. The only invariant is the inner
   PBH configuration, so both compute the same hash value and select the same
   ECMP member
 
-Traffic in the Rotterdam→T1 direction does not carry the same constraint: it may
+Traffic in the appliance→T1 direction does not carry the same constraint: it may
 be hashed on either the inner or the outer packet, because the appliance has
 already applied its flow state by that point.
 
 # 6 Requirements Overview
 
 ## 6.1 Functional requirements
- - Both directions of a bidirectional flow transiting a Rotterdam appliance
-   shall be steered to the **same** Rotterdam appliance, whether they arrive at
+ - Both directions of a bidirectional flow transiting an SDN appliance
+   shall be steered to the **same** SDN appliance, whether they arrive at
    ToR1 or ToR2
- - For traffic destined to Rotterdam, the hash shall be computed from the
+ - For traffic destined to an appliance, the hash shall be computed from the
    **inner** packet. Routing shall continue to be performed on the outer header
  - The hash shall be symmetric: a flow and its reverse shall produce the same
    hash value, and therefore select the same ECMP member
  - Symmetry shall hold **across devices**: ToR1 and ToR2 shall compute the same
-   hash value, and select the same Rotterdam, for the same flow
+   hash value, and select the same appliance, for the same flow
  - Symmetry shall hold **across encapsulations**: a flow encapsulated as NVGRE
    in one direction and as VxLAN in the other shall produce the same hash value
    in both directions
@@ -240,7 +239,7 @@ already applied its flow state by that point.
    PBH rule
  - The ECMP hash seed and the LAG hash seed shall be identical on ToR1 and ToR2,
    as shall the hash algorithm and the PBH configuration
- - For traffic in the Rotterdam→T1 direction, either inner or outer hashing is
+ - For traffic in the appliance→T1 direction, either inner or outer hashing is
    acceptable
  - A global hashing configuration is sufficient; per-interface differentiation
    of the PBH policy is not required
@@ -343,7 +342,7 @@ The deployment configuration is small and fixed:
 | PBH rules | 5 — one per packet format in Table 2 |
 | PBH hash objects | 2 — one inner IPv4, one inner IPv6 |
 | PBH hash fields | 7 — inner IP protocol, inner L4 src/dst port, inner src/dst IPv4, inner src/dst IPv6 |
-| ECMP groups for anycast tunnel IPs | 3–4, each with one member per Rotterdam |
+| ECMP groups for anycast tunnel IPs | 3–4, each with one member per appliance |
 
 The number of PBH rules is bounded by the ingress ACL table capacity, and the
 number of hash objects and hash fields by the Fine-Grained Hash resources of the
@@ -393,13 +392,13 @@ than silently mis-programmed. Making the capability set match the actual NPU
 behaviour is therefore part of the SAI work, not a cosmetic detail.
 
 ## 7.2 Forwarding decision
-For a packet arriving at a ToR destined for the Rotterdam anycast tunnel IP, the
+For a packet arriving at a ToR destined for the appliance anycast tunnel IP, the
 two halves of the forwarding decision use different parts of the packet:
 
 | Decision | Input | Result |
 |:---|:---|:---|
-| Route lookup | **Outer** destination IP (the anycast tunnel IP) | ECMP group containing one member per Rotterdam |
-| Member selection | **Inner** 5-tuple, via the PBH hash profile | Which Rotterdam the packet is sent to |
+| Route lookup | **Outer** destination IP (the anycast tunnel IP) | ECMP group containing one member per appliance |
+| Member selection | **Inner** 5-tuple, via the PBH hash profile | Which appliance the packet is sent to |
 
 The PBH ACL rule matches on outer fields (EtherType, IP protocol or IPv6 next
 header, L4 destination port, GRE key) and on `inner_ether_type` to identify the
@@ -437,7 +436,7 @@ breaks the requirement here.
 
 ### 7.3.3 Across ToRs — seed, algorithm, configuration and group membership
 This is the axis that the upstream feature does not address and that this
-deployment depends on. For ToR1 and ToR2 to select the same Rotterdam for the
+deployment depends on. For ToR1 and ToR2 to select the same appliance for the
 same flow, four things must match:
 
 1. **Hash seed.** `ecmp_hash_seed` and `lag_hash_seed` must be set to the same
@@ -608,7 +607,7 @@ Performed first, on hardware, before automation is run:
 |-|-|-|
 | Boot the integrated image and inspect `STATE_DB` | PBH capabilities are published | `PBH_CAPABILITIES\|table`, `\|rule`, `\|hash` and `\|hash-field` are present and report the expected capability for every field |
 | Apply the configuration from section 11 | Configuration is accepted end to end | `show pbh table/rule/hash/hash-field` reflect the configuration, no ERROR in syslog, ASIC DB contains the ACL table, five ACL entries, two hash objects and seven FG hash field objects |
-| Send VxLAN and NVGRE traffic with varying inner 5-tuple toward the anycast tunnel IP | Inner hashing takes effect | Traffic is distributed across both Rotterdam next hops instead of polarising onto one |
+| Send VxLAN and NVGRE traffic with varying inner 5-tuple toward the anycast tunnel IP | Inner hashing takes effect | Traffic is distributed across both appliance next hops instead of polarising onto one |
 | `show pbh statistics` while traffic runs | Flow counters work | Packet and byte counters increment on the matching rule only |
 | Delete and re-apply the PBH configuration several times | No resource leak | ASIC DB object count returns to the pre-configuration value after each delete, and re-apply succeeds every time |
 
@@ -657,21 +656,21 @@ required to be within 25% of the expected per-port count.
 
 | Step | Goal | Expected results |
 |-|-|-|
-| For each of formats 1–4 in Table 2, vary each inner tuple in turn: inner src IPv4, dst IPv4, L4 src port, L4 dst port, IP protocol | Inner tuples drive the hash | Traffic is distributed across both Rotterdam next hops within the 25% deviation bound, for every format and every varied tuple |
+| For each of formats 1–4 in Table 2, vary each inner tuple in turn: inner src IPv4, dst IPv4, L4 src port, L4 dst port, IP protocol | Inner tuples drive the hash | Traffic is distributed across both appliance next hops within the 25% deviation bound, for every format and every varied tuple |
 | For format 5, vary the lower 32 bits of the inner IPv6 source and destination addresses | Masked IPv6 hashing | Traffic is distributed across both next hops within the deviation bound |
 | For format 5, vary **only the upper 96 bits** of the inner IPv6 addresses | Mask is honoured | All packets are received on a single next hop, since the hashed bits do not change |
 | Hold the inner tuples constant and vary each outer tuple in turn, for each format | Outer header does not contribute | All packets are received on a single next hop |
 | Hold the inner tuples constant and vary the GRE key and the VxLAN VNID | GRE key and VNID are not hashed | All packets are received on a single next hop |
 
-### 10.5.2 Symmetry — the Rotterdam requirement
+### 10.5.2 Symmetry — the flow affinity requirement
 
 | Step | Goal | Expected results |
 |-|-|-|
-| Send one direction of a flow, record the selected next hop, send the reverse direction on the same ToR | Symmetry within a flow | Both directions select the same Rotterdam |
-| Send direction A→B encapsulated as NVGRE and direction B→A encapsulated as VxLAN, on the same ToR | Symmetry across encapsulations | Both directions select the same Rotterdam |
-| Repeat the above for every pair of formats in Table 2 that can appear in opposite directions | Full format cross-product | Both directions select the same Rotterdam in every pair |
-| Configure ToR1 and ToR2 identically, send direction A→B into ToR1 and direction B→A into ToR2 | **Symmetry across ToRs** | Both ToRs select the same Rotterdam. Repeat over a large set of flows and require 100% agreement — a statistical result is not sufficient here, since any disagreement is a dropped flow |
-| Repeat the cross-ToR test after rebooting one ToR, so its routes are learned in a different order | ECMP member ordering is stable | Both ToRs still select the same Rotterdam for every flow. A failure here confirms the open item in section 8.1 |
+| Send one direction of a flow, record the selected next hop, send the reverse direction on the same ToR | Symmetry within a flow | Both directions select the same appliance |
+| Send direction A→B encapsulated as NVGRE and direction B→A encapsulated as VxLAN, on the same ToR | Symmetry across encapsulations | Both directions select the same appliance |
+| Repeat the above for every pair of formats in Table 2 that can appear in opposite directions | Full format cross-product | Both directions select the same appliance in every pair |
+| Configure ToR1 and ToR2 identically, send direction A→B into ToR1 and direction B→A into ToR2 | **Symmetry across ToRs** | Both ToRs select the same appliance. Repeat over a large set of flows and require 100% agreement — a statistical result is not sufficient here, since any disagreement is a dropped flow |
+| Repeat the cross-ToR test after rebooting one ToR, so its routes are learned in a different order | ECMP member ordering is stable | Both ToRs still select the same appliance for every flow. A failure here confirms the open item in section 8.1 |
 | Set a different `ecmp_hash_seed` on ToR2 and repeat the cross-ToR test | Seed sensitivity is understood | The ToRs disagree, confirming the seed is load-bearing and that the test is actually sensitive to it. Restore the matching seed afterwards |
 | Verify `ecmp_hash_seed`, `lag_hash_seed` and the hash algorithm on both ToRs | Configuration consistency | Values are identical on ToR1 and ToR2 |
 
@@ -681,9 +680,9 @@ required to be within 25% of the expected per-port count.
 |-|-|-|
 | Repeat the distribution test with the rule action set to `SET_LAG_HASH` over a LAG | LAG hashing | Traffic is distributed across all LAG members within the deviation bound, and symmetry holds |
 | Run inner hashing traffic across a warm reboot, for all formats | Warm boot | Hashing behaves as in the non-warm-boot case and the PBH configuration is intact after the reboot |
-| Run inner hashing traffic across a fast reboot and a cold reboot | Reboot persistence | PBH configuration is restored from Config DB, the hash seed is restored, and the same Rotterdam is selected for a given flow before and after the reboot |
+| Run inner hashing traffic across a fast reboot and a cold reboot | Reboot persistence | PBH configuration is restored from Config DB, the hash seed is restored, and the same appliance is selected for a given flow before and after the reboot |
 | Add and delete PBH rules while traffic is running | Runtime reconfiguration | Hash selection follows the configuration change without traffic loss beyond the expected convergence, and no stale ASIC DB objects remain |
-| Remove one Rotterdam from the ECMP group and restore it | Membership change | Flows redistribute as expected, and after restoration both ToRs again agree on the selected Rotterdam for a given flow |
+| Remove one appliance from the ECMP group and restore it | Membership change | Flows redistribute as expected, and after restoration both ToRs again agree on the selected appliance for a given flow |
 
 ## 10.6 Bug handling
 Failures found in any tier are triaged to one of SDK, SAI, SONiC or the test, a
@@ -809,7 +808,7 @@ applied identically on ToR1 and ToR2 apart from the interface list.
                 "PortChannel0001",
                 "PortChannel0002"
             ],
-            "description": "Rotterdam inner packet hashing"
+            "description": "Inner packet hashing"
         }
     }
 }
@@ -837,7 +836,7 @@ config pbh hash add 'inner_v6_hash' \
 
 config pbh table add 'pbh_table' \
 --interface-list 'Ethernet0,Ethernet4,PortChannel0001,PortChannel0002' \
---description 'Rotterdam inner packet hashing'
+--description 'Inner packet hashing'
 
 config pbh rule add 'pbh_table' 'service_tunnel' \
 --priority '3' \
@@ -888,8 +887,8 @@ inner_v6_hash  inner_ip_proto
 
 admin@sonic:~$ show pbh table
 Name       Interface        Description
----------  ---------------  ------------------------------
-pbh_table  Ethernet0        Rotterdam inner packet hashing
+---------  ---------------  --------------------
+pbh_table  Ethernet0        Inner packet hashing
            Ethernet4
            PortChannel0001
            PortChannel0002
